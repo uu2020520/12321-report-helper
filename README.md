@@ -39,6 +39,8 @@
 从仓库右侧 **Releases** 页面下载最新 APK 安装即可。
 （APK 未提交进仓库，`.gitignore` 忽略了 `*.apk`。）
 
+当前版本：**1.1**（2026-12-11）。各版本变更见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## 编译
 
 要求：
