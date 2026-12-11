@@ -32,6 +32,10 @@ class WebReportActivity : AppCompatActivity() {
     private val smsContent by lazy { intent.getStringExtra(EXTRA_CONTENT).orEmpty() }
     private val receiveTime by lazy { intent.getStringExtra(EXTRA_TIME).orEmpty() }
 
+    /** 举报来源："sms" 或 "call"，决定打开哪个表单页、填哪些字段 */
+    private val source by lazy { intent.getStringExtra(EXTRA_SOURCE).orEmpty() }
+    private val isCallReport by lazy { source == "call" }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -74,12 +78,14 @@ class WebReportActivity : AppCompatActivity() {
         }
 
         if (savedInstanceState == null) {
-            webView.loadUrl(AutoFillAccessibilityService.URL_12321_REPORT)
+            // 直接打开对应类型的表单页：电话举报走 notifyMobilePhone，短信走 notifyMobileSms
+            webView.loadUrl(AutoFillAccessibilityService.formUrl(source))
         } else {
             webView.restoreState(savedInstanceState)
         }
 
-        Toast.makeText(this, "页面打开后会自动尝试选择垃圾短信入口并填入举报信息", Toast.LENGTH_LONG).show()
+        val target = if (isCallReport) "骚扰电话" else "垃圾短信"
+        Toast.makeText(this, "页面打开后会自动尝试填入${target}的举报信息", Toast.LENGTH_LONG).show()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -120,7 +126,8 @@ class WebReportActivity : AppCompatActivity() {
         val script = buildAssistScript(
             phone = phoneNumber,
             content = smsContent,
-            time = receiveTime
+            time = receiveTime,
+            isCall = isCallReport
         )
 
         webView.evaluateJavascript(script) { raw ->
@@ -155,12 +162,14 @@ class WebReportActivity : AppCompatActivity() {
         if (state == null) {
             return "未能读取填写页状态，请用侧边助手或通知栏复制内容手动填写"
         }
+        val numberLabel = if (isCallReport) "骚扰号码" else "发送方号码"
+        val contentLabel = if (isCallReport) "骚扰内容" else "短信内容"
         return when {
             state.phone && state.content ->
-                if (state.time) "已自动填入号码、短信内容和接收时间，请补充手机号与验证码后提交"
-                else "已自动填入号码和短信内容，请补充手机号、接收时间和验证码后提交"
-            state.phone -> "已填入发送方号码，请手动粘贴短信内容"
-            state.content -> "已填入短信内容，请手动填写发送方号码"
+                if (state.time) "已自动填入${numberLabel}、${contentLabel}和接收时间，请补充手机号与验证码后提交"
+                else "已自动填入${numberLabel}和${contentLabel}，请补充手机号、接收时间和验证码后提交"
+            state.phone -> "已填入${numberLabel}，请手动粘贴${contentLabel}"
+            state.content -> "已填入${contentLabel}，请手动填写${numberLabel}"
             else -> "未能自动识别填写页，请用侧边助手或通知栏复制内容手动填写"
         }
     }
@@ -201,7 +210,12 @@ class WebReportActivity : AppCompatActivity() {
         }
     }
 
-    private fun buildAssistScript(phone: String, content: String, time: String): String {
+    private fun buildAssistScript(
+        phone: String,
+        content: String,
+        time: String,
+        isCall: Boolean
+    ): String {
         val phoneJson = JSONObject.quote(phone)
         val contentJson = JSONObject.quote(content)
         val timeJson = JSONObject.quote(time)
@@ -211,7 +225,8 @@ class WebReportActivity : AppCompatActivity() {
               const data = {
                 phone: $phoneJson,
                 content: $contentJson,
-                time: $timeJson
+                time: $timeJson,
+                isCall: $isCall
               };
 
               function visible(el) {
@@ -307,28 +322,46 @@ class WebReportActivity : AppCompatActivity() {
                 return setValue(control, value);
               }
 
-              function fillTime(value) {
+              function fillTime(value, labelKeywords) {
                 if (!value) return false;
                 const normalized = value.replace(/-/g, '/').slice(0, 16);
                 const control = findByPlaceholder(['请选择', '时间']) ||
-                  findNearbyControl(['短信接收时间', '接收时间', '收到时间']);
+                  findNearbyControl(labelKeywords);
                 return setValue(control, normalized);
               }
 
-              clickText(['投诉非应邀商业短信', '垃圾短信'], function(t) { return t.includes('违法') || t.includes('举报指南'); });
+              // 正常情况已直接进入对应表单页，不需要再点入口；
+              // 若被重定向回首页，则按类型点正确的入口（此前写死短信入口，电话举报会走错）。
+              const onHome = location.pathname === '/' || location.pathname === '';
+              if (onHome) {
+                const entries = data.isCall
+                  ? ['投诉非应邀商业电话', '骚扰电话', '非应邀商业电话']
+                  : ['投诉非应邀商业短信', '垃圾短信', '非应邀商业短信'];
+                clickText(entries, function(t) {
+                  return t.includes('违法') || t.includes('举报指南') || t.includes('轰炸');
+                });
+              }
               clickText(['我同意'], function(t) { return t.includes('不同意'); });
 
-              const phoneFilled = fillField(
-                ['发送方号码', '发送垃圾短信的号码', '垃圾短信的号码'],
-                ['发送垃圾短信的号码', '发送方号码'],
-                data.phone
-              );
-              const contentFilled = fillField(
-                ['长按粘贴短信内容', '短信内容', '投诉内容', '举报内容'],
-                ['短信内容', '内容至少15个字', '长按粘贴短信内容'],
-                data.content
-              );
-              const timeFilled = fillTime(data.time);
+              const phoneLabels = data.isCall
+                ? ['骚扰电话号码', '骚扰电话的号码', '被举报号码', '对方号码', '来电号码']
+                : ['发送方号码', '发送垃圾短信的号码', '垃圾短信的号码'];
+              const phonePlaceholders = data.isCall
+                ? ['骚扰电话号码', '被举报号码', '对方号码', '来电号码']
+                : ['发送垃圾短信的号码', '发送方号码'];
+              const contentLabels = data.isCall
+                ? ['骚扰内容', '投诉内容', '举报内容', '描述', '详细', '说明']
+                : ['长按粘贴短信内容', '短信内容', '投诉内容', '举报内容'];
+              const contentPlaceholders = data.isCall
+                ? ['骚扰内容', '投诉内容', '内容']
+                : ['短信内容', '内容至少15个字', '长按粘贴短信内容'];
+              const timeLabels = data.isCall
+                ? ['来电时间', '骚扰时间', '通话时间', '接收时间']
+                : ['短信接收时间', '接收时间', '收到时间'];
+
+              const phoneFilled = fillField(phoneLabels, phonePlaceholders, data.phone);
+              const contentFilled = fillField(contentLabels, contentPlaceholders, data.content);
+              const timeFilled = fillTime(data.time, timeLabels);
 
               return JSON.stringify({ phoneFilled, contentFilled, timeFilled, href: location.href });
             })();
@@ -341,6 +374,7 @@ class WebReportActivity : AppCompatActivity() {
         const val EXTRA_PHONE = "extra_phone"
         const val EXTRA_CONTENT = "extra_content"
         const val EXTRA_TIME = "extra_time"
+        const val EXTRA_SOURCE = "extra_source"
 
         private const val MAX_ASSIST_ATTEMPTS = 6
         private const val ASSIST_FIRST_DELAY_MS = 600L

@@ -21,6 +21,11 @@ object ReportHelperNotifier {
         val notificationManager = context.getSystemService(NotificationManager::class.java)
         ensureChannel(notificationManager)
 
+        // 电话举报与短信举报的字段叫法不同，避免复制提示误导
+        val isCall = data.source == "call"
+        val numberLabel = if (isCall) "骚扰号码" else "发送方号码"
+        val contentLabel = if (isCall) "骚扰内容" else "短信内容"
+
         val openAppIntent = Intent(context, MainActivity::class.java)
         val openAppPendingIntent = PendingIntent.getActivity(
             context,
@@ -39,10 +44,10 @@ object ReportHelperNotifier {
         val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("12321举报助手")
-            .setContentText("下拉通知，复制号码、短信内容和接收时间；左右滑动可关闭")
+            .setContentText("下拉通知，复制号码、内容和接收时间；左右滑动可关闭")
             .setContentIntent(openAppPendingIntent)
-            .addAction(copyAction(context, 1, "复制号码", "发送方号码", data.phoneNumber))
-            .addAction(copyAction(context, 2, "复制内容", "短信内容", data.smsContent))
+            .addAction(copyAction(context, 1, "复制号码", numberLabel, data.phoneNumber))
+            .addAction(copyAction(context, 2, "复制内容", contentLabel, data.smsContent))
             .addAction(copyAction(context, 3, "复制时间", "接收时间", data.receiveTime))
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

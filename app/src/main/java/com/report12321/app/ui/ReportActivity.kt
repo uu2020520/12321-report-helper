@@ -169,9 +169,9 @@ class ReportActivity : AppCompatActivity() {
         }
 
         AutoFillAccessibilityService.getInstance()?.startAutoFill()
-        startActivity(
-            Intent(Intent.ACTION_VIEW, AutoFillAccessibilityService.URL_12321_REPORT.toUri())
-        )
+        // 按类型直接打开对应的表单页（短信 / 骚扰电话），避免走错入口
+        val formUrl = AutoFillAccessibilityService.formUrl(ReportDataHolder.reportData?.source)
+        startActivity(Intent(Intent.ACTION_VIEW, formUrl.toUri()))
         Toast.makeText(this, "已打开12321，无障碍服务将尝试自动填写", Toast.LENGTH_LONG).show()
     }
 
@@ -187,6 +187,8 @@ class ReportActivity : AppCompatActivity() {
             putExtra(WebReportActivity.EXTRA_PHONE, data.phoneNumber)
             putExtra(WebReportActivity.EXTRA_CONTENT, data.smsContent)
             putExtra(WebReportActivity.EXTRA_TIME, data.receiveTime)
+            // 关键：必须把举报来源传过去，否则电话举报会被当成短信入口
+            putExtra(WebReportActivity.EXTRA_SOURCE, data.source)
         }
         startActivity(intent)
 

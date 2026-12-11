@@ -37,8 +37,24 @@ class AutoFillAccessibilityService : AccessibilityService() {
         // 12321 官方举报网址
         const val URL_12321_REPORT = "https://m.12321.cn/"
 
+        /** 垃圾短信举报表单 */
+        const val URL_SMS_FORM = "https://m.12321.cn/notifyMobileSms"
+
+        /** 骚扰电话举报表单 */
+        const val URL_CALL_FORM = "https://m.12321.cn/notifyMobilePhone"
+
+        /**
+         * 按举报来源取对应的表单地址，避免走错入口。
+         * source 取值见 ReportDataHolder.ReportData.source："sms" / "call"
+         */
+        fun formUrl(source: String?): String =
+            if (source == "call") URL_CALL_FORM else URL_SMS_FORM
+
         private val SMS_REPORT_ENTRY_KEYWORDS = listOf(
             "投诉非应邀商业短信", "垃圾短信", "非应邀商业短信"
+        )
+        private val CALL_REPORT_ENTRY_KEYWORDS = listOf(
+            "投诉非应邀商业电话", "骚扰电话", "非应邀商业电话"
         )
         private val AGREE_KEYWORDS = listOf(
             "我同意", "同意"
@@ -186,8 +202,12 @@ class AutoFillAccessibilityService : AccessibilityService() {
     }
 
     private fun handlePreReportPages(rootNode: AccessibilityNodeInfo): Boolean {
-        if (clickFirstMatchingNode(rootNode, SMS_REPORT_ENTRY_KEYWORDS, exactPreferred = true)) {
-            Log.d(TAG, "已点击垃圾短信投诉入口")
+        // 电话举报要点「投诉非应邀商业电话」，短信举报才点短信入口
+        val isCall = ReportDataHolder.reportData?.source == "call"
+        val entryKeywords = if (isCall) CALL_REPORT_ENTRY_KEYWORDS else SMS_REPORT_ENTRY_KEYWORDS
+
+        if (clickFirstMatchingNode(rootNode, entryKeywords, exactPreferred = true)) {
+            Log.d(TAG, if (isCall) "已点击骚扰电话投诉入口" else "已点击垃圾短信投诉入口")
             handler.postDelayed({
                 if (isAutoFilling) {
                     tryAutoFill()
