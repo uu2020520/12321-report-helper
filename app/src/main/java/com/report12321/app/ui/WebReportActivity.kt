@@ -302,7 +302,7 @@ class WebReportActivity : AppCompatActivity() {
 
               // 这些字段绝不能填：验证码、本人手机号等
               const EXCLUDE_WORDS = [
-                '验证码', '图形码', '短信码', '语音码',
+                '验证码', '图形码', '后面的字符', '短信码', '语音码',
                 '手机号', '手机号码', '您的号码', '我的号码', '联系方式', '密码'
               ];
 
@@ -347,13 +347,28 @@ class WebReportActivity : AppCompatActivity() {
                 return scored.length ? scored[0].el : null;
               }
 
+              // 按 id / name 精确查找（12321 表单的字段名，实测于 m.12321.cn/harass）
+              function byIdOrName(ids) {
+                for (const id of ids) {
+                  const hit = formControls().find(function(el) {
+                    return (el.id === id || el.name === id) && !isExcluded(el);
+                  });
+                  if (hit) return hit;
+                }
+                return null;
+              }
+
               /**
                * 选出要填的控件：
-               * 1) 占位符精确匹配（最可靠）
-               * 2) 标签文本 + 几何邻近
+               * 1) id / name 精确匹配（最可靠，不受文案变化影响）
+               * 2) 占位符匹配
+               * 3) 标签文本 + 几何邻近
                * 全程排除验证码/本人手机号等字段
                */
-              function pickControl(labelKeywords, placeholderKeywords) {
+              function pickControl(ids, labelKeywords, placeholderKeywords) {
+                const byId = byIdOrName(ids || []);
+                if (byId) return byId;
+
                 for (const k of placeholderKeywords) {
                   const hit = formControls().find(function(el) {
                     return (el.placeholder || '').includes(k) && !isExcluded(el);
@@ -388,34 +403,48 @@ class WebReportActivity : AppCompatActivity() {
               }
               clickText(['我同意'], function(t) { return t.includes('不同意'); });
 
-              // 电话表单的号码字段常见写法有「骚扰来电号码」「骚扰电话号码」等，具体词优先
-              // 末尾的 '号码' 是兜底：标签里只要带「号码」且不含排除词就填（「我的号码」已被排除）
+              // 12321 表单的真实字段名（实测 m.12321.cn/harass）：
+              // 骚扰来电号码 = vsmsPhone / sms_phone
+              // 投诉内容     = vCon / sms_content（textarea，没有 placeholder）
+              // 骚扰来电时间 = datetime_value / called_time
+              const PHONE_IDS = ['vsmsPhone', 'sms_phone'];
+              const CONTENT_IDS = ['vCon', 'sms_content'];
+              const TIME_IDS = ['datetime_value', 'called_time'];
+
+              // 末尾的 '号码' 是兜底：标签里只要带「号码」且不含排除词就填（「您的手机号」已被排除）
               const phoneLabels = data.isCall
                 ? ['骚扰来电号码', '骚扰电话号码', '骚扰号码', '来电号码', '被举报号码', '对方号码', '号码']
                 : ['发送方号码', '发送垃圾短信的号码', '垃圾短信的号码'];
               const phonePlaceholders = data.isCall
-                ? ['骚扰来电号码', '骚扰电话号码', '来电号码', '被举报号码', '对方号码']
+                ? ['填写您要投诉的电话号码', '骚扰来电号码', '骚扰电话号码', '来电号码']
                 : ['发送垃圾短信的号码', '发送方号码'];
               const contentLabels = data.isCall
                 ? ['骚扰内容', '投诉内容', '举报内容', '描述', '详细', '说明']
                 : ['长按粘贴短信内容', '短信内容', '投诉内容', '举报内容'];
               const contentPlaceholders = data.isCall
-                ? ['骚扰内容', '投诉内容', '内容']
+                ? ['骚扰内容', '投诉内容']
                 : ['短信内容', '内容至少15个字', '长按粘贴短信内容'];
               const timeLabels = data.isCall
-                ? ['来电时间', '骚扰时间', '通话时间', '接收时间']
+                ? ['骚扰来电时间', '来电时间', '骚扰时间', '通话时间']
                 : ['短信接收时间', '接收时间', '收到时间'];
 
-              const phoneCtrl = pickControl(phoneLabels, phonePlaceholders);
+              const phoneCtrl = pickControl(PHONE_IDS, phoneLabels, phonePlaceholders);
               const phoneFilled = phoneCtrl ? setValue(phoneCtrl, data.phone) : false;
 
-              const contentCtrl = pickControl(contentLabels, contentPlaceholders);
+              let contentCtrl = pickControl(CONTENT_IDS, contentLabels, contentPlaceholders);
+              if (!contentCtrl) {
+                // 兜底：内容框通常没有 placeholder，页面里若只有一个 textarea 就用它
+                const areas = formControls().filter(function(el) {
+                  return el.tagName === 'TEXTAREA' && !isExcluded(el);
+                });
+                if (areas.length === 1) contentCtrl = areas[0];
+              }
               const contentFilled = contentCtrl ? setValue(contentCtrl, data.content) : false;
 
               let timeFilled = false;
               if (data.time) {
                 const normalized = data.time.replace(/-/g, '/').slice(0, 16);
-                const timeCtrl = pickControl(timeLabels, ['时间']);
+                const timeCtrl = pickControl(TIME_IDS, timeLabels, ['请选择']);
                 timeFilled = timeCtrl ? setValue(timeCtrl, normalized) : false;
               }
 
