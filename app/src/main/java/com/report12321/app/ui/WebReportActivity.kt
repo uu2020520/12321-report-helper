@@ -181,7 +181,9 @@ class WebReportActivity : AppCompatActivity() {
         val phone: Boolean,
         val content: Boolean,
         val time: Boolean,
-        val href: String
+        val href: String,
+        /** 号码实际填入的字段标识（占位符/name/id），用于排查填错位置 */
+        val phoneTarget: String = ""
     ) {
         companion object {
             fun parse(raw: String?): AssistState? {
@@ -200,7 +202,8 @@ class WebReportActivity : AppCompatActivity() {
                         phone = obj.optBoolean("phoneFilled", false),
                         content = obj.optBoolean("contentFilled", false),
                         time = obj.optBoolean("timeFilled", false),
-                        href = obj.optString("href", "")
+                        href = obj.optString("href", ""),
+                        phoneTarget = obj.optString("phoneTarget", "")
                     )
                 } catch (e: Exception) {
                     Log.w(TAG, "解析填表结果失败: $raw", e)
@@ -286,48 +289,90 @@ class WebReportActivity : AppCompatActivity() {
                 return Array.from(document.querySelectorAll('input,textarea')).filter(visible);
               }
 
-              function findNearbyControl(labelKeywords) {
-                const labels = allElements().filter(visible).filter(el => {
-                  const t = textOf(el);
-                  return labelKeywords.some(k => t.includes(k));
+              // 只取元素自身的直接文本，不含子元素文本。
+              // 这样表单大容器的 innerText（包含所有字段名）就不会被误当成某个字段的标签。
+              function ownText(el) {
+                let t = '';
+                for (let i = 0; i < el.childNodes.length; i++) {
+                  const n = el.childNodes[i];
+                  if (n.nodeType === 3) t += n.textContent;
+                }
+                return t.replace(/\s+/g, ' ').trim();
+              }
+
+              // 这些字段绝不能填：验证码、本人手机号等
+              const EXCLUDE_WORDS = [
+                '验证码', '图形码', '短信码', '语音码',
+                '手机号', '手机号码', '您的号码', '我的号码', '联系方式', '密码'
+              ];
+
+              function describe(el) {
+                if (!el) return '';
+                return (el.placeholder || el.getAttribute('aria-label') || el.name || el.id || '').trim();
+              }
+
+              function isExcluded(el) {
+                const own = [el.placeholder || '', el.getAttribute('aria-label') || '', el.name || '', el.id || ''].join(' ');
+                if (EXCLUDE_WORDS.some(k => own.includes(k))) return true;
+                // 紧邻的前一个元素若是「验证码」「我的号码」这类标签，同样排除
+                const prev = el.previousElementSibling;
+                if (prev) {
+                  const t = ownText(prev) || textOf(prev).slice(0, 20);
+                  if (EXCLUDE_WORDS.some(k => t.includes(k))) return true;
+                }
+                return false;
+              }
+
+              // 候选标签：只认「自身直接文本」非空且短的节点。
+              // 表单大容器的直接文本通常是空白，因此会被自动排除；
+              // 而 <label>号码 <input></label> 这种包裹写法仍能取到「号码」。
+              function labelCandidates() {
+                return allElements().filter(visible).filter(el => {
+                  const t = ownText(el);
+                  return t.length > 0 && t.length <= 24;
                 });
-                for (const label of labels) {
-                  let parent = label;
-                  for (let depth = 0; parent && depth < 5; depth++, parent = parent.parentElement) {
-                    const controls = Array.from(parent.querySelectorAll('input,textarea')).filter(visible);
-                    const empty = controls.find(c => !c.value || c.value === c.placeholder);
-                    if (empty) return empty;
-                    if (controls[0]) return controls[0];
-                  }
-                  const rect = label.getBoundingClientRect();
-                  const controls = formControls().filter(c => {
-                    const cr = c.getBoundingClientRect();
-                    return cr.top >= rect.top - 8 && cr.top <= rect.bottom + 90;
+              }
+
+              // 找与标签几何位置最接近的输入框（移动端表单基本是纵向排列）
+              function controlNearLabel(label) {
+                const lr = label.getBoundingClientRect();
+                const scored = [];
+                for (const el of formControls()) {
+                  const r = el.getBoundingClientRect();
+                  const dy = r.top - lr.top;
+                  if (dy < -40 || dy > 90) continue;
+                  scored.push({ el: el, cost: Math.abs(dy) + Math.abs(r.left - lr.left) * 0.15 });
+                }
+                scored.sort(function(a, b) { return a.cost - b.cost; });
+                return scored.length ? scored[0].el : null;
+              }
+
+              /**
+               * 选出要填的控件：
+               * 1) 占位符精确匹配（最可靠）
+               * 2) 标签文本 + 几何邻近
+               * 全程排除验证码/本人手机号等字段
+               */
+              function pickControl(labelKeywords, placeholderKeywords) {
+                for (const k of placeholderKeywords) {
+                  const hit = formControls().find(function(el) {
+                    return (el.placeholder || '').includes(k) && !isExcluded(el);
                   });
-                  if (controls[0]) return controls[0];
+                  if (hit) return hit;
+                }
+
+                const labels = labelCandidates();
+                for (const k of labelKeywords) {
+                  for (const lb of labels) {
+                    const lt = ownText(lb);
+                    if (!lt.includes(k)) continue;
+                    // 标签本身是「验证码」「我的号码」等，直接跳过
+                    if (EXCLUDE_WORDS.some(function(x) { return lt.includes(x); })) continue;
+                    const ctrl = controlNearLabel(lb);
+                    if (ctrl && !isExcluded(ctrl)) return ctrl;
+                  }
                 }
                 return null;
-              }
-
-              function findByPlaceholder(keywords) {
-                return formControls().find(el => {
-                  const p = (el.placeholder || el.getAttribute('aria-label') || '').trim();
-                  return keywords.some(k => p.includes(k));
-                });
-              }
-
-              function fillField(labelKeywords, placeholderKeywords, value) {
-                let control = findByPlaceholder(placeholderKeywords);
-                if (!control) control = findNearbyControl(labelKeywords);
-                return setValue(control, value);
-              }
-
-              function fillTime(value, labelKeywords) {
-                if (!value) return false;
-                const normalized = value.replace(/-/g, '/').slice(0, 16);
-                const control = findByPlaceholder(['请选择', '时间']) ||
-                  findNearbyControl(labelKeywords);
-                return setValue(control, normalized);
               }
 
               // 正常情况已直接进入对应表单页，不需要再点入口；
@@ -343,11 +388,13 @@ class WebReportActivity : AppCompatActivity() {
               }
               clickText(['我同意'], function(t) { return t.includes('不同意'); });
 
+              // 电话表单的号码字段常见写法有「骚扰来电号码」「骚扰电话号码」等，具体词优先
+              // 末尾的 '号码' 是兜底：标签里只要带「号码」且不含排除词就填（「我的号码」已被排除）
               const phoneLabels = data.isCall
-                ? ['骚扰电话号码', '骚扰电话的号码', '被举报号码', '对方号码', '来电号码']
+                ? ['骚扰来电号码', '骚扰电话号码', '骚扰号码', '来电号码', '被举报号码', '对方号码', '号码']
                 : ['发送方号码', '发送垃圾短信的号码', '垃圾短信的号码'];
               const phonePlaceholders = data.isCall
-                ? ['骚扰电话号码', '被举报号码', '对方号码', '来电号码']
+                ? ['骚扰来电号码', '骚扰电话号码', '来电号码', '被举报号码', '对方号码']
                 : ['发送垃圾短信的号码', '发送方号码'];
               const contentLabels = data.isCall
                 ? ['骚扰内容', '投诉内容', '举报内容', '描述', '详细', '说明']
@@ -359,11 +406,28 @@ class WebReportActivity : AppCompatActivity() {
                 ? ['来电时间', '骚扰时间', '通话时间', '接收时间']
                 : ['短信接收时间', '接收时间', '收到时间'];
 
-              const phoneFilled = fillField(phoneLabels, phonePlaceholders, data.phone);
-              const contentFilled = fillField(contentLabels, contentPlaceholders, data.content);
-              const timeFilled = fillTime(data.time, timeLabels);
+              const phoneCtrl = pickControl(phoneLabels, phonePlaceholders);
+              const phoneFilled = phoneCtrl ? setValue(phoneCtrl, data.phone) : false;
 
-              return JSON.stringify({ phoneFilled, contentFilled, timeFilled, href: location.href });
+              const contentCtrl = pickControl(contentLabels, contentPlaceholders);
+              const contentFilled = contentCtrl ? setValue(contentCtrl, data.content) : false;
+
+              let timeFilled = false;
+              if (data.time) {
+                const normalized = data.time.replace(/-/g, '/').slice(0, 16);
+                const timeCtrl = pickControl(timeLabels, ['时间']);
+                timeFilled = timeCtrl ? setValue(timeCtrl, normalized) : false;
+              }
+
+              // phoneTarget / contentTarget 会写进日志，便于排查"填到了哪个字段"
+              return JSON.stringify({
+                phoneFilled: phoneFilled,
+                contentFilled: contentFilled,
+                timeFilled: timeFilled,
+                phoneTarget: describe(phoneCtrl),
+                contentTarget: describe(contentCtrl),
+                href: location.href
+              });
             })();
         """.trimIndent()
     }
